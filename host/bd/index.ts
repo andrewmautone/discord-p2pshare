@@ -9,6 +9,7 @@ import type { Host, ToastKind } from "../types";
 import * as api from "./api";
 import { captureIsolatedAudio } from "./audioHelper";
 import { loadSetting } from "./settings";
+import { log, timeSources } from "./time";
 import * as ui from "./ui";
 
 declare const BdApi: any;
@@ -38,6 +39,8 @@ export const host: Host = {
     onVoiceChannelChange: api.onVoiceChannelChange,
 
     openRelaySocket: api.openRelaySocket,
+    timeSources,
+    log,
     getSelectedGuildId: api.getSelectedGuildId,
     getChannelGuildId: api.getChannelGuildId,
     getGuildVoiceChannelIds: api.getGuildVoiceChannelIds,

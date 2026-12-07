@@ -49,6 +49,8 @@ export const host: Host = {
     onVoiceChannelChange,
 
     openRelaySocket: relays.openRelaySocket,
+    timeSources: relays.timeSources,
+    log: message => console.warn(`[P2PShare] ${message}`),
     getSelectedGuildId: relays.getSelectedGuildId,
     getChannelGuildId: relays.getChannelGuildId,
     getGuildVoiceChannelIds: relays.getGuildVoiceChannelIds,

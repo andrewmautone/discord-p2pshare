@@ -7,6 +7,7 @@
 import { findStoreLazy } from "@webpack";
 import { ChannelStore, FluxDispatcher, SelectedGuildStore } from "@webpack/common";
 
+import type { TimeSource } from "../clock";
 import type { RelaySocket } from "../nostr/pool";
 
 /**
@@ -42,6 +43,14 @@ export function onNavigationChange(handler: () => void): () => void {
     return () => {
         for (const e of events) FluxDispatcher.unsubscribe(e as any, listener);
     };
+}
+
+/** No Vencord a CSP só deixa perguntar a hora ao próprio Discord. */
+export function timeSources(): TimeSource[] {
+    return [{
+        name: "discord",
+        date: async () => (await fetch("/api/v9/gateway", { method: "HEAD", cache: "no-store" })).headers.get("date")
+    }];
 }
 
 export function openRelaySocket(url: string): RelaySocket {

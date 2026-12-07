@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { InternetClock } from "./clock";
 import type { HandshakeKind } from "./codec";
 import { RELAYS } from "./constants";
 import { Discovery, type LiveBroadcast } from "./discovery";
@@ -39,14 +40,22 @@ export interface HandshakeEvent {
 let pool: RelayPool | null = null;
 let discovery: Discovery | null = null;
 let unwatchNav: (() => void) | null = null;
+let clock: InternetClock | null = null;
 
 function ensure(): Discovery {
     if (discovery) return discovery;
 
-    pool = new RelayPool(RELAYS, url => host.openRelaySocket(url), { kind: P2PSHARE_KIND });
+    // Nada espera pela hora: até ela chegar vale o relógio do PC.
+    const time = clock = new InternetClock(host.timeSources(), { log: message => host.log(message) });
+    const now = () => time.now();
+
+    pool = new RelayPool(RELAYS, url => host.openRelaySocket(url), { kind: P2PSHARE_KIND, now });
     discovery = new Discovery(pool, {
-        me: () => ({ id: host.getCurrentUserId(), name: host.getCurrentUsername() })
+        me: () => ({ id: host.getCurrentUserId(), name: host.getCurrentUsername() }),
+        now
     });
+    time.onChange(() => pool?.resubscribe());
+    time.start();
 
     unwatchNav = host.onNavigationChange(() => { void refreshWatched(); });
     void refreshWatched();
@@ -81,6 +90,8 @@ export function startSignaling(): void {
 }
 
 export function stopSignaling(): void {
+    clock?.stop();
+    clock = null;
     unwatchNav?.();
     unwatchNav = null;
     discovery?.close();

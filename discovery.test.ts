@@ -101,15 +101,15 @@ describe("Discovery", () => {
 
     it("sem renovação o aviso expira sozinho", async () => {
         const bus = new Bus();
-        let now = Date.now();
+        let elapsed = 0;
         const a = client(bus, "1", { renewMs: 60_000 });
-        const b = client(bus, "2", { now: () => now });
+        const b = client(bus, "2", { elapsed: () => elapsed });
         await b.d.watch([CH]);
         a.d.startLive(CH, "sess1");
         await tick(80);
         assert.equal(b.d.live().length, 1);
 
-        now += 16_000;
+        elapsed += 16_000;
         await tick(1_100); // relógio de limpeza roda a cada segundo
         assert.equal(b.d.live().length, 0);
     });

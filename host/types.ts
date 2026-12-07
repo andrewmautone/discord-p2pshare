@@ -5,6 +5,7 @@
  */
 
 import type { CaptureChoice, CaptureSource } from "../capture";
+import type { TimeSource } from "../clock";
 import type { RelaySocket } from "../nostr/pool";
 
 /**
@@ -93,6 +94,10 @@ export interface Host {
     // --- descoberta pelos relays Nostr ---
     /** Conexão com um relay (a página do Discord não pode abrir sozinha). */
     openRelaySocket(url: string): RelaySocket;
+    /** Servidores consultados para saber a hora certa (ver clock.ts). */
+    timeSources(): TimeSource[];
+    /** Diagnóstico que precisa sobreviver ao console. */
+    log(message: string): void;
     /** Servidor aberto na tela, ou null. */
     getSelectedGuildId(): string | null;
     /** Servidor dono de um canal, ou null. */

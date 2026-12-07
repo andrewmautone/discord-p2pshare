@@ -75,6 +75,12 @@ export class RelayPool {
         for (const c of this.conns) if (c.open) this.subscribe(c);
     }
 
+    /** Refaz a inscrição: o `since` depende da hora, que pode ter sido corrigida. */
+    resubscribe(): void {
+        if (!this.topics.length) return;
+        for (const c of this.conns) if (c.open) this.subscribe(c);
+    }
+
     publish(event: NostrEvent): void {
         // O próprio eco não deve voltar como evento novo.
         this.remember(event.id);

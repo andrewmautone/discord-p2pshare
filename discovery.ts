@@ -29,6 +29,7 @@ export interface LiveBroadcast {
     name: string;
     /** Chave Nostr de quem anunciou: o answer tem que vir dela. */
     pubkey: string;
+    /** No relógio de `elapsed`, não é data. */
     expiresAt: number;
 }
 
@@ -54,7 +55,10 @@ export interface DiscoveryOptions {
     renewMs?: number;
     /** Eventos mais velhos que isso (ou do futuro além disso) são ignorados. */
     maxSkewMs?: number;
+    /** Hora certa: data o que sai e confere o que chega. */
     now?: () => number;
+    /** Relógio só para durações: acertar a hora não encurta nem estica avisos. */
+    elapsed?: () => number;
 }
 
 type Wire =
@@ -97,6 +101,10 @@ export class Discovery {
 
     private now(): number {
         return this.opts.now?.() ?? Date.now();
+    }
+
+    private elapsed(): number {
+        return this.opts.elapsed?.() ?? performance.now();
     }
 
     /** Canais cujo aviso quero ver. Sempre inclui o da minha transmissão. */
@@ -199,7 +207,7 @@ export class Discovery {
     }
 
     private prune(): void {
-        const now = this.now();
+        const now = this.elapsed();
         let changed = false;
         for (const [sid, live] of this.lives) {
             if (live.expiresAt <= now) {
@@ -214,8 +222,7 @@ export class Discovery {
     async handle(event: NostrEvent): Promise<void> {
         if (event.pubkey === this.pubkey) return;
 
-        const now = this.now();
-        if (Math.abs(event.created_at * 1000 - now) > this.maxSkewMs) return;
+        if (Math.abs(event.created_at * 1000 - this.now()) > this.maxSkewMs) return;
 
         const topic = event.tags.find(t => t[0] === "t")?.[1];
         const channelId = topic ? this.topicToChannel.get(topic) : undefined;
@@ -245,7 +252,7 @@ export class Discovery {
                 userId: wire.u,
                 name: typeof wire.n === "string" && wire.n ? wire.n.slice(0, 64) : wire.u,
                 pubkey: event.pubkey,
-                expiresAt: now + ttl
+                expiresAt: this.elapsed() + ttl
             });
             if (!prev) this.emitLive();
             return;
