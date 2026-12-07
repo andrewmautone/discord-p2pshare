@@ -2,7 +2,7 @@
  * @name P2PShare
  * @author Andrew
  * @description Compartilhamento de tela ponto-a-ponto via WebRTC, sem passar pela infra de video do Discord e sem servidor proprio.
- * @version 1.21.5
+ * @version 1.21.6
  * @source https://github.com/andrewmautone/discord-p2pshare
  */
 var __defProp = Object.defineProperty;
@@ -128,7 +128,7 @@ async function captureScreen(deps = {}, opts = {}) {
 
 // constants.ts
 var PROTOCOL_VERSION = 1;
-var PLUGIN_VERSION = "1.21.5";
+var PLUGIN_VERSION = "1.21.6";
 var HELPER_TAG = "audio-v2";
 var HELPER_URL = `https://github.com/andrewmautone/discord-p2pshare/releases/download/${HELPER_TAG}/p2pshare-audio.exe`;
 var HELPER_SHA256 = "f78221d17c22d2cdc8c4067a9c27e8791c78f88eda70561258b1b80f235936e5";
@@ -906,6 +906,185 @@ function loadSetting(key, fallback) {
 }
 function saveSetting(key, value) {
   BdApi.Data.save(STORE, key, value);
+}
+
+// clock.ts
+var MIN_TIME = Date.UTC(2026, 0, 1);
+var MAX_TIME = Date.UTC(2100, 0, 1);
+var MAX_OFFSET_MS = 366 * 24 * 60 * 60 * 1e3;
+var AGREE_MS = 3e4;
+var CHANGE_MS = 5e3;
+var REPORT_MS = 12e4;
+var InternetClock = class {
+  constructor(sources, opts = {}) {
+    this.sources = sources;
+    this.opts = opts;
+    this.local = opts.local ?? (() => Date.now());
+    this.mono = opts.mono ?? (() => performance.now());
+    this.log = opts.log ?? (() => {
+    });
+  }
+  local;
+  mono;
+  log;
+  /** Hora da internet menos o relógio monotônico; null enquanto não souber. */
+  anchor = null;
+  reported = null;
+  failing = false;
+  failures = 0;
+  timer = null;
+  running = false;
+  listeners = /* @__PURE__ */ new Set();
+  /** Hora a usar em tudo que vai para fora ou é comparado com o que vem de fora. */
+  now() {
+    return this.anchor === null ? this.local() : Math.round(this.anchor + this.mono());
+  }
+  /** Quanto somar ao relógio do PC. */
+  offsetMs() {
+    return this.now() - this.local();
+  }
+  /** Chamado quando `now()` dá um salto por causa de uma conferência. */
+  onChange(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  /** Confere agora e continua conferindo de tempos em tempos. */
+  start() {
+    if (this.running) return;
+    this.running = true;
+    void this.cycle();
+  }
+  stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.listeners.clear();
+  }
+  async cycle() {
+    const ok = await this.sync();
+    if (!this.running) return;
+    this.failures = ok ? 0 : this.failures + 1;
+    const delay = ok ? this.opts.resyncMs ?? 30 * 6e4 : Math.min(
+      this.opts.retryMaxMs ?? 5 * 6e4,
+      (this.opts.retryMs ?? 3e4) * 2 ** (this.failures - 1)
+    );
+    this.timer = setTimeout(() => {
+      void this.cycle();
+    }, delay);
+  }
+  /** Uma rodada de consulta. False mantém o que já valia. */
+  async sync() {
+    const results = await Promise.all(this.sources.map((s) => this.sample(s)));
+    const anchor = agree(results.filter((a) => a !== null));
+    if (anchor === null) {
+      if (!this.failing) {
+        this.log(this.anchor === null ? "n\xE3o deu para obter a hora da internet; usando o rel\xF3gio do PC" : "n\xE3o deu para conferir a hora da internet; mantendo a \xFAltima obtida");
+      }
+      this.failing = true;
+      return false;
+    }
+    this.failing = false;
+    const before = this.now();
+    this.anchor = anchor;
+    this.report();
+    if (Math.abs(this.now() - before) > CHANGE_MS) {
+      for (const l of this.listeners) {
+        try {
+          l();
+        } catch (err) {
+          console.error("[P2PShare] ouvinte do rel\xF3gio falhou", err);
+        }
+      }
+    }
+    return true;
+  }
+  report() {
+    const offset = this.offsetMs();
+    if (Math.abs(offset) <= REPORT_MS) {
+      this.reported = null;
+      return;
+    }
+    if (this.reported !== null && Math.abs(offset - this.reported) <= CHANGE_MS) return;
+    this.reported = offset;
+    const seconds = Math.round(offset / 1e3);
+    this.log(
+      `rel\xF3gio do PC ${seconds > 0 ? "atrasado" : "adiantado"} em ${Math.abs(seconds)} s; offset aplicado: ${seconds > 0 ? "+" : ""}${seconds} s`
+    );
+  }
+  /** Âncora segundo uma fonte, ou null se ela falhou ou respondeu bobagem. */
+  async sample(source) {
+    const started = this.mono();
+    let timer;
+    try {
+      const header = await Promise.race([
+        source.date(),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), this.opts.timeoutMs ?? 5e3);
+        })
+      ]);
+      const ended = this.mono();
+      const server = Date.parse(header ?? "") + 500;
+      if (!(server >= MIN_TIME && server < MAX_TIME)) return null;
+      if (Math.abs(server - this.local()) > MAX_OFFSET_MS) return null;
+      return server - (started + ended) / 2;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+};
+function agree(values) {
+  if (values.length <= 1) return values[0] ?? null;
+  const sorted = [...values].sort((a, b) => a - b);
+  let best = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const group = sorted.slice(i).filter((v) => v - sorted[i] <= AGREE_MS);
+    if (group.length > best.length) best = group;
+  }
+  return best.length >= 2 ? best[Math.floor((best.length - 1) / 2)] : null;
+}
+function appendLoaderLog(fs, file, message) {
+  try {
+    if (!fs.existsSync(file)) return;
+    const line = `${(/* @__PURE__ */ new Date()).toISOString()} [plugin] ${message}
+`;
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8") + line, "utf8");
+  } catch {
+  }
+}
+
+// host/bd/time.ts
+function timeSources() {
+  const github = (name, url) => ({
+    name,
+    date: async () => {
+      const res = BdApi.Net?.fetch ? await BdApi.Net.fetch(url, { redirect: "follow" }) : await fetch(url, { cache: "no-store" });
+      return res.headers.get("date");
+    }
+  });
+  return [
+    {
+      name: "discord",
+      date: async () => {
+        const res = await fetch(`/api/v9/gateway?p2ps=${Math.random().toString(36).slice(2)}`, {
+          method: "HEAD",
+          cache: "no-store",
+          credentials: "omit"
+        });
+        return res.headers.get("date");
+      }
+    },
+    github("github-raw", VERSION_URL),
+    github("github", "https://github.com/robots.txt")
+  ];
+}
+function log(message) {
+  console.warn(`[P2PShare] ${message}`);
+  try {
+    appendLoaderLog(require("fs"), require("path").join(BdApi.Plugins.folder, "loader.log"), message);
+  } catch {
+  }
 }
 
 // host/bd/ui.ts
@@ -2557,6 +2736,8 @@ var host = {
   onMessageDelete,
   onVoiceChannelChange,
   openRelaySocket,
+  timeSources,
+  log,
   getSelectedGuildId,
   getChannelGuildId,
   getGuildVoiceChannelIds,
@@ -3303,6 +3484,9 @@ var Discovery = class {
   now() {
     return this.opts.now?.() ?? Date.now();
   }
+  elapsed() {
+    return this.opts.elapsed?.() ?? performance.now();
+  }
   /** Canais cujo aviso quero ver. Sempre inclui o da minha transmissão. */
   async watch(channelIds) {
     const wanted = [.../* @__PURE__ */ new Set([...channelIds, ...this.mine ? [this.mine.channelId] : []])].sort();
@@ -3385,7 +3569,7 @@ var Discovery = class {
     }
   }
   prune() {
-    const now = this.now();
+    const now = this.elapsed();
     let changed = false;
     for (const [sid, live] of this.lives) {
       if (live.expiresAt <= now) {
@@ -3398,8 +3582,7 @@ var Discovery = class {
   /** Exposto para testes; em produção vem do pool. */
   async handle(event) {
     if (event.pubkey === this.pubkey) return;
-    const now = this.now();
-    if (Math.abs(event.created_at * 1e3 - now) > this.maxSkewMs) return;
+    if (Math.abs(event.created_at * 1e3 - this.now()) > this.maxSkewMs) return;
     const topic = event.tags.find((t) => t[0] === "t")?.[1];
     const channelId = topic ? this.topicToChannel.get(topic) : void 0;
     if (!channelId) return;
@@ -3422,7 +3605,7 @@ var Discovery = class {
         userId: wire.u,
         name: typeof wire.n === "string" && wire.n ? wire.n.slice(0, 64) : wire.u,
         pubkey: event.pubkey,
-        expiresAt: now + ttl
+        expiresAt: this.elapsed() + ttl
       });
       if (!prev) this.emitLive();
       return;
@@ -3472,6 +3655,11 @@ var RelayPool = class {
     const next = [...new Set(topics)].sort();
     if (next.join() === this.topics.join()) return;
     this.topics = next;
+    for (const c of this.conns) if (c.open) this.subscribe(c);
+  }
+  /** Refaz a inscrição: o `since` depende da hora, que pode ter sido corrigida. */
+  resubscribe() {
+    if (!this.topics.length) return;
     for (const c of this.conns) if (c.open) this.subscribe(c);
   }
   publish(event) {
@@ -3588,12 +3776,18 @@ var RelayPool = class {
 var pool = null;
 var discovery = null;
 var unwatchNav = null;
+var clock = null;
 function ensure() {
   if (discovery) return discovery;
-  pool = new RelayPool(RELAYS, (url) => host.openRelaySocket(url), { kind: P2PSHARE_KIND });
+  const time = clock = new InternetClock(host.timeSources(), { log: (message) => host.log(message) });
+  const now = () => time.now();
+  pool = new RelayPool(RELAYS, (url) => host.openRelaySocket(url), { kind: P2PSHARE_KIND, now });
   discovery = new Discovery(pool, {
-    me: () => ({ id: host.getCurrentUserId(), name: host.getCurrentUsername() })
+    me: () => ({ id: host.getCurrentUserId(), name: host.getCurrentUsername() }),
+    now
   });
+  time.onChange(() => pool?.resubscribe());
+  time.start();
   unwatchNav = host.onNavigationChange(() => {
     void refreshWatched();
   });
@@ -3616,6 +3810,8 @@ async function refreshWatched() {
   await discovery.watch([...ids]);
 }
 function stopSignaling() {
+  clock?.stop();
+  clock = null;
   unwatchNav?.();
   unwatchNav = null;
   discovery?.close();
